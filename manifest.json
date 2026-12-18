@@ -1,0 +1,33 @@
+{
+  "manifest_version": 3,
+  "name": "Gemini Neko Web HUD",
+  "version": "1.0.0",
+  "description": "Gemini 网页端猫娘桌面挂件 + 官方真实额度、消耗速率、审批守望与断流监控（基于 MIT 开源项目 antigravity-observer 移植）",
+  "icons": {
+    "128": "assets/logo.png"
+  },
+  "permissions": [
+    "storage",
+    "notifications"
+  ],
+  "host_permissions": [
+    "https://gemini.google.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://gemini.google.com/*"],
+      "js": ["usage_parser.js", "styles.js", "monitor.js", "content.js"],
+      "run_at": "document_idle",
+      "all_frames": false
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["assets/logo.png", "frames/*.webp", "skins/heterochromia/*.webp"],
+      "matches": ["https://gemini.google.com/*"]
+    }
+  ]
+}
