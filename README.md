@@ -31,14 +31,18 @@
 
 ## 📦 安装方式
 
-1. 克隆或下载本仓库源码：
-   ```bash
-   git clone https://github.com/for404cat/gemini-neko-web-hud.git
-   ```
+### 方式一：直接下载 Release 压缩包（推荐）
+1. 前往 [**Releases 页面**](https://github.com/for404cat/gemini-neko-web-hud/releases/latest) 下载 `gemini-neko-web-hud-v1.0.0.zip` 并解压到本地任意固定文件夹。
 2. 打开 Chrome / Edge 地址栏访问 `chrome://extensions/`。
 3. 打开右上角 **开发者模式（Developer mode）**。
-4. 点击 **加载已解压的扩展程序（Load unpacked）**，选择 `gemini-neko-web-hud` 文件夹。
+4. 点击 **加载已解压的扩展程序（Load unpacked）**，选择解压后的 `gemini-neko-web-hud` 文件夹。
 5. 打开或刷新 `https://gemini.google.com/` 即可在右下角看到猫娘挂件。
+
+### 方式二：Git 克隆源码
+```bash
+git clone https://github.com/for404cat/gemini-neko-web-hud.git
+```
+然后在 `chrome://extensions/` 开启开发者模式并加载克隆下来的文件夹即可。
 
 ## 🙏 开源参考与致谢
 
