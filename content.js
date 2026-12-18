@@ -63,7 +63,11 @@
   root.innerHTML = `
     <div class="neko-anchor" id="neko-anchor">
       <div class="neko-sprite-box" id="neko-sprite-box" title="左键戳一戳弹气泡 · 右键详情菜单 · 拖拽贴边">
-        <img class="neko-sprite" id="neko-sprite" decoding="sync" src="${SKINS.classic.idle}" alt="Gemini Neko">
+        <div class="neko-avatar-flip">
+          <div class="neko-avatar-anim">
+            <img class="neko-sprite" id="neko-sprite" decoding="sync" src="${SKINS.classic.idle}" alt="Gemini Neko">
+          </div>
+        </div>
         <span class="neko-badge" id="neko-badge"></span>
       </div>
     </div>
@@ -143,6 +147,15 @@
             <option value="heterochromia">💗💛 粉金异瞳</option>
           </select>
         </div>
+        <div class="neko-set-row"><span>互动音效</span><input type="checkbox" id="set-sound"></div>
+        <div class="neko-set-row">
+          <span>音效包</span>
+          <select id="set-sound-set" class="neko-select">
+            <option value="boing">🔔 弹跳 (Boing)</option>
+            <option value="nya">🐱 猫叫 (Nya)</option>
+            <option value="duck">🐥 小鸭 (Duck)</option>
+          </select>
+        </div>
         <div class="neko-set-row"><span>气泡自动隐藏 (<span id="set-bh-v">8</span>s，0=常驻)</span><input type="range" id="set-bh" min="0" max="20" step="1"></div>
         <div class="neko-set-row"><span>拖拽自动贴边吸附</span><input type="checkbox" id="set-snap"></div>
         <div class="neko-set-row"><span>生成完毕弹出消耗气泡</span><input type="checkbox" id="set-turn"></div>
@@ -177,9 +190,37 @@
   let bubbleMode = 'bars';
   let bubbleText = { main: '', sub: '' };
   let bubbleHideTimer = null;
-  let clickCycle = 0;
+  let bubbleStage = 0;
   let panelOpen = false;
   let curPos = { x: 0, y: 0 };
+  let lastPokeAt = 0;
+  let pokeCombo = 0;
+
+  function playSound(name) {
+    if (state.prefs && state.prefs.soundEnabled === false) return;
+    try {
+      const url = chrome.runtime.getURL(`sounds/${name}.wav`);
+      const a = new Audio(url);
+      a.volume = 0.65;
+      a.play().catch(() => {});
+    } catch (_) {}
+  }
+
+  function spawnParticles(clientX, clientY, isCombo) {
+    const glyphs = isCombo ? ['✦', '★', '❤', '♪', '✧'] : ['✦', '✧', '♪'];
+    const colors = ['#c4b5fd', '#fcd34d', '#f472b6', '#7dd3fc'];
+    const count = isCombo ? 6 : 3;
+    for (let i = 0; i < count; i++) {
+      const el = document.createElement('span');
+      el.className = 'neko-particle';
+      el.textContent = glyphs[(i + Math.floor(Math.random() * glyphs.length)) % glyphs.length];
+      el.style.color = colors[(i + Math.floor(Math.random() * colors.length)) % colors.length];
+      el.style.left = `${Math.round(clientX + (Math.random() - 0.5) * 44)}px`;
+      el.style.top = `${Math.round(clientY - 12 + (Math.random() - 0.5) * 20)}px`;
+      shadow.appendChild(el);
+      setTimeout(() => { try { el.remove(); } catch (_) {} }, 920);
+    }
+  }
 
   function clamp(v, lo, hi) {
     return Math.max(lo, Math.min(hi, v));
@@ -242,6 +283,10 @@
   function applyAnchorPos(animate = false) {
     if (!state.prefs) return;
     const size = state.prefs.size;
+    const cx = curPos.x + size / 2;
+    const cy = curPos.y + size / 2;
+    anchorEl.classList.toggle('is-left', cx < window.innerWidth * 0.5);
+    anchorEl.classList.toggle('is-top', cy < window.innerHeight * 0.42);
     anchorEl.classList.toggle('snap-anim', animate);
     anchorEl.style.width = `${size}px`;
     anchorEl.style.height = `${size}px`;
@@ -296,6 +341,7 @@
   function hideBubble() {
     clearTimeout(bubbleHideTimer);
     bubbleVisible = false;
+    bubbleStage = 0;
     bubbleEl.classList.remove('show');
   }
 
@@ -310,6 +356,7 @@
   function showBarsBubble() {
     if (panelOpen) closePanel();
     bubbleMode = 'bars';
+    bubbleStage = 1;
     bubbleVisible = true;
     renderBubble();
     bubbleEl.classList.add('show');
@@ -320,6 +367,7 @@
   function showTextBubble(main, sub = '') {
     if (panelOpen) closePanel();
     bubbleMode = 'text';
+    bubbleStage = 0;
     bubbleText = { main, sub };
     bubbleVisible = true;
     renderBubble();
@@ -357,6 +405,7 @@
       preloadSkin(desiredSkin);
     }
     const frame = tempFrame || (lv.waiting ? 'wait' : lv.generating ? 'eat' : 'idle');
+    anchorEl.dataset.pose = frame;
     const img = $('neko-sprite');
     if (frame !== curFrame || curRenderedSkin !== desiredSkin) {
       const u = SKINS[desiredSkin][frame];
@@ -567,6 +616,8 @@
     const p = state.prefs;
     if (!p) return;
     $('set-skin').value = SKINS[p.skin] ? p.skin : 'classic';
+    $('set-sound').checked = p.soundEnabled !== false;
+    $('set-sound-set').value = ['boing', 'nya', 'duck'].includes(p.soundSet) ? p.soundSet : 'boing';
     $('set-bh').value = p.bubbleAutoHideSec;
     $('set-bh-v').textContent = p.bubbleAutoHideSec;
     $('set-snap').checked = p.edgeSnap;
@@ -592,6 +643,9 @@
     startX = curPos.x;
     startY = curPos.y;
     anchorEl.classList.remove('snap-anim');
+    spriteBox.classList.add('is-pressed');
+    const ss = ['boing', 'nya', 'duck'].includes(state.prefs?.soundSet) ? state.prefs.soundSet : 'boing';
+    playSound(`${ss}_press`);
     spriteBox.setPointerCapture(e.pointerId);
   });
 
@@ -601,6 +655,7 @@
     const dy = e.clientY - startMouseY;
     if (!moved && (Math.abs(dx) > 5 || Math.abs(dy) > 5)) {
       moved = true;
+      spriteBox.classList.remove('is-pressed');
       spriteBox.classList.add('dragging');
       hideBubble();
       closePanel();
@@ -612,10 +667,16 @@
     applyAnchorPos(false);
   });
 
+  spriteBox.addEventListener('pointercancel', (e) => {
+    dragging = false;
+    spriteBox.classList.remove('is-pressed', 'dragging');
+    try { spriteBox.releasePointerCapture(e.pointerId); } catch (_) {}
+  });
+
   spriteBox.addEventListener('pointerup', async (e) => {
     if (!dragging) return;
     dragging = false;
-    spriteBox.classList.remove('dragging');
+    spriteBox.classList.remove('is-pressed', 'dragging');
     try { spriteBox.releasePointerCapture(e.pointerId); } catch (_) {}
 
     if (moved) {
@@ -629,33 +690,36 @@
       return;
     }
 
+    const now = Date.now();
+    pokeCombo = (now - lastPokeAt <= 1600) ? (pokeCombo + 1) : 1;
+    lastPokeAt = now;
+    const isCombo = pokeCombo >= 3;
+    if (isCombo) pokeCombo = 0;
+
     state.prefs.patCount = (state.prefs.patCount || 0) + 1;
     await M.savePrefs(state.prefs);
 
     const img = $('neko-sprite');
     img.classList.add('pop');
     setTimeout(() => img.classList.remove('pop'), 160);
-    flashFrame('xd', 950);
+    flashFrame(isCombo ? 'grin' : 'xd', isCombo ? 2200 : 1100);
 
-    if (!bubbleVisible) {
-      clickCycle = 0;
-      showBarsBubble();
+    const ss = ['boing', 'nya', 'duck'].includes(state.prefs?.soundSet) ? state.prefs.soundSet : 'boing';
+    playSound(isCombo ? 'combo_chime' : `${ss}_release`);
+    spawnParticles(e.clientX, e.clientY, isCombo);
+
+    if (bubbleVisible && bubbleStage === 1) {
+      const line = PAT_LINES[state.prefs.patCount % PAT_LINES.length];
+      const k = (M.live.estTokens / 1000).toFixed(1);
+      showTextBubble(line, `已被戳 ${state.prefs.patCount} 次 · 约 ${k}K / ${M.live.turns}轮`);
+      bubbleStage = 2;
+    } else if (bubbleVisible && bubbleStage === 2) {
+      hideBubble();
     } else {
-      clickCycle = (clickCycle + 1) % 3;
-      if (clickCycle === 0) {
-        showBarsBubble();
-      } else if (clickCycle === 1) {
-        const line = PAT_LINES[state.prefs.patCount % PAT_LINES.length];
-        showTextBubble(line, `已被戳 ${state.prefs.patCount} 次`);
-      } else {
-        const k = (M.live.estTokens / 1000).toFixed(1);
-        const hint = M.live.estTokens > 120000 ? '有点长了，注意止损哦~' : '还早呢，继续造作~';
-        showTextBubble(`当前约 ${k}K · ${M.live.turns} 轮`, hint);
-      }
+      showBarsBubble();
+      const cd = M.getCooldownRemaining(state.usage, 'manual');
+      if (cd <= 0) M.fetchUsage('manual');
     }
-
-    const cd = M.getCooldownRemaining(state.usage, 'manual');
-    if (cd <= 0) M.fetchUsage('manual');
   });
 
   spriteBox.addEventListener('contextmenu', (e) => {
@@ -708,6 +772,11 @@
     await M.savePrefs(state.prefs);
     renderSprite();
   });
+  $('set-sound-set').addEventListener('change', async (e) => {
+    state.prefs.soundSet = ['boing', 'nya', 'duck'].includes(e.target.value) ? e.target.value : 'boing';
+    await M.savePrefs(state.prefs);
+    playSound(`${state.prefs.soundSet}_release`);
+  });
 
   const bindPref = (id, key, parse) => {
     $(id).addEventListener('input', async (e) => {
@@ -725,6 +794,7 @@
       renderAll();
     });
   };
+  bindPref('set-sound', 'soundEnabled', (el) => el.checked);
   bindPref('set-bh', 'bubbleAutoHideSec', (el) => Number(el.value));
   bindPref('set-snap', 'edgeSnap', (el) => el.checked);
   bindPref('set-turn', 'turnCostBubble', (el) => el.checked);
@@ -753,6 +823,9 @@
   M.on((ev) => {
     if (ev.usage) state.usage = ev.usage;
     if (ev.prefs) state.prefs = ev.prefs;
+    if (ev.type === 'wait_changed' && ev.waiting) {
+      playSound('review_alert');
+    }
     if (ev.type === 'gen_done') {
       flashFrame('grin', 2600);
       if (state.prefs?.turnCostBubble && !panelOpen) {

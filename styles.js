@@ -25,6 +25,62 @@ window.NEKO_HUD_CSS = `
   justify-content: center;
 }
 .neko-sprite-box.dragging { cursor: grabbing; }
+.neko-avatar-flip {
+  width: 100%;
+  height: 100%;
+  position: relative;
+  transform-origin: 50% 100%;
+  transition: transform .24s cubic-bezier(.34, 1.56, .64, 1);
+  pointer-events: none;
+}
+.neko-anchor.is-top .neko-avatar-flip { transform-origin: 50% 0%; }
+.neko-anchor.is-left .neko-avatar-flip { transform: scaleX(-1); }
+.neko-sprite-box.is-pressed .neko-avatar-flip {
+  transform: scaleX(1.06) scaleY(0.87) !important;
+  transition: transform .07s ease-out !important;
+}
+.neko-anchor.is-left .neko-sprite-box.is-pressed .neko-avatar-flip {
+  transform: scaleX(-1.06) scaleY(0.87) !important;
+}
+.neko-avatar-anim {
+  width: 100%;
+  height: 100%;
+  position: relative;
+  pointer-events: none;
+  animation: nekoFloat 4.4s ease-in-out infinite;
+}
+.neko-sprite-box.dragging .neko-avatar-anim {
+  animation: none !important;
+  transform: scale(1.04) rotate(-2deg);
+}
+.neko-anchor[data-pose="eat"] .neko-avatar-anim { animation: nekoEat 0.68s ease-in-out infinite; }
+.neko-anchor[data-pose="xd"] .neko-avatar-anim { animation: nekoPoke 0.38s ease-out; }
+.neko-anchor[data-pose="grin"] .neko-avatar-anim { animation: nekoGrin 0.55s ease-in-out infinite; }
+.neko-anchor[data-pose="wait"] .neko-avatar-anim { animation: nekoWait 0.9s ease-in-out infinite; }
+@keyframes nekoFloat {
+  0%, 100% { transform: translateY(0px); }
+  50% { transform: translateY(-2.5px); }
+}
+@keyframes nekoEat {
+  0%, 100% { transform: translateY(0px) scale(1, 1); }
+  35% { transform: translateY(1px) scale(1.02, 0.98); }
+  70% { transform: translateY(-2px) scale(0.99, 1.02); }
+}
+@keyframes nekoPoke {
+  0% { transform: scale(1.04, 0.94) rotate(-2deg); }
+  45% { transform: scale(0.97, 1.04) rotate(2deg); }
+  100% { transform: scale(1, 1) rotate(0deg); }
+}
+@keyframes nekoGrin {
+  0%, 100% { transform: translateY(0px) rotate(-1deg); }
+  50% { transform: translateY(-3px) rotate(1.5deg); }
+}
+@keyframes nekoWait {
+  0%, 100% { transform: translateY(0px) rotate(0deg); }
+  25% { transform: translateY(-3.5px) rotate(-1.6deg); }
+  50% { transform: translateY(0px) rotate(0deg); }
+  75% { transform: translateY(-2.5px) rotate(1.6deg); }
+}
 .neko-sprite {
   display: block;
   width: 100%;
@@ -46,8 +102,23 @@ window.NEKO_HUD_CSS = `
   border: 2px solid #18181f;
   display: none;
 }
+.neko-anchor.is-left .neko-badge { right: auto; left: 4px; }
 .neko-badge.wait { display: block; background: #f59e0b; box-shadow: 0 0 8px #f59e0b; }
 .neko-badge.warn { display: block; background: #ef4444; box-shadow: 0 0 8px #ef4444; }
+.neko-particle {
+  position: fixed;
+  z-index: 2147483003;
+  pointer-events: none;
+  font-size: 16px;
+  line-height: 1;
+  user-select: none;
+  animation: nekoParticleFly 0.9s cubic-bezier(.22, 1, .36, 1) forwards;
+}
+@keyframes nekoParticleFly {
+  0% { opacity: 1; transform: translate(-50%, 0) scale(0.7); }
+  65% { opacity: 0.95; transform: translate(-50%, -28px) scale(1.12); }
+  100% { opacity: 0; transform: translate(-50%, -46px) scale(0.85); }
+}
 
 /* 统一白色思考气泡（默认隐藏，点击/完成时弹出，8s自动淡出） */
 .neko-bubble {

@@ -12,6 +12,8 @@
     bubbleAutoHideSec: 8,
     edgeSnap: true,
     turnCostBubble: true,
+    soundEnabled: true,
+    soundSet: 'boing',
     notifyApproval: true,
     notifyDone: true,
     notifyStall: true,
@@ -43,6 +45,10 @@
   let origTitle = document.title;
   let titleFlashTimer = null;
   let tickTimer = null;
+  let domObserver = null;
+  let domObsTimer = null;
+  let cachedPrefs = Object.assign({}, DEFAULT_PREFS, { anchor: Object.assign({}, DEFAULT_PREFS.anchor) });
+  let cachedUsage = Object.assign({}, DEFAULT_USAGE);
 
   function isContextValid() {
     try { return Boolean(chrome && chrome.runtime && chrome.runtime.id); } catch (_) { return false; }
@@ -50,6 +56,8 @@
 
   function shutdown() {
     if (tickTimer) { clearInterval(tickTimer); tickTimer = null; }
+    if (domObserver) { try { domObserver.disconnect(); } catch (_) {} domObserver = null; }
+    if (domObsTimer) { clearTimeout(domObsTimer); domObsTimer = null; }
     if (titleFlashTimer) { clearInterval(titleFlashTimer); titleFlashTimer = null; }
     if (!live.invalidated) { live.invalidated = true; emit({ type: 'invalidated', live }); }
   }
@@ -59,6 +67,7 @@
     waiting: false,
     stalled: false,
     genStartAt: 0,
+    genLastTrueAt: 0,
     firstOutAt: 0,
     lastTextLen: 0,
     lastTextChangeAt: 0,
@@ -93,15 +102,19 @@
     const rawPrefs = res[STORAGE_PREFS] || {};
     const prefs = Object.assign({}, DEFAULT_PREFS, rawPrefs);
     prefs.anchor = Object.assign({}, DEFAULT_PREFS.anchor, rawPrefs.anchor || {});
+    cachedUsage = usage;
+    cachedPrefs = prefs;
     return { usage, prefs };
   }
 
   async function saveUsage(usage) {
+    cachedUsage = usage;
     if (!isContextValid()) { shutdown(); return; }
     try { await chrome.storage.local.set({ [STORAGE_USAGE]: usage }); } catch (_) { shutdown(); }
   }
 
   async function savePrefs(prefs) {
+    cachedPrefs = prefs;
     if (!isContextValid()) { shutdown(); return; }
     try { await chrome.storage.local.set({ [STORAGE_PREFS]: prefs }); } catch (_) { shutdown(); }
   }
@@ -239,40 +252,130 @@
     }
   }
 
+  function isVisibleEl(node, minW = 6, minH = 6) {
+    if (!node || !(node instanceof HTMLElement)) return false;
+    if (node.hidden) return false;
+    if (node.closest('[data-gb-hijacked]') || node.closest('[id*="gemini-bridge"]')) return false;
+    try {
+      const st = getComputedStyle(node);
+      if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') <= 0) return false;
+    } catch (_) {
+      return false;
+    }
+    const r = node.getBoundingClientRect();
+    return r.width >= minW && r.height >= minH;
+  }
+
   function detectGenerating() {
     const stopSel = [
       'button[aria-label*="Stop" i]',
       'button[aria-label*="停止"]',
+      'button[aria-label*="中止"]',
+      'button[aria-label*="中断"]',
+      'button[aria-label*="中斷"]',
+      'button.stop',
       'button.stop-button',
+      'button.send-button.stop',
+      '[data-test-id*="stop" i]',
+      'mat-icon[fonticon="stop"]',
       'mat-icon[fonticon="stop_circle"]',
       'mat-icon[data-mat-icon-name="stop"]',
-      'mat-icon[fonticon="stop"]',
-      'button[data-test-id*="stop" i]',
-      '.stop-icon'
+      '.stop-icon',
+      'model-response[aria-busy="true"]',
+      '[data-test-id="model-response"][aria-busy="true"]',
+      '[data-test-id="model-response"][data-turn-status="streaming"]'
     ].join(',');
-    const el = document.querySelector(stopSel);
-    return Boolean(el && el.offsetParent !== null);
+    for (const node of document.querySelectorAll(stopSel)) {
+      if (node.tagName === 'BUTTON' && node.disabled) continue;
+      if (isVisibleEl(node, 6, 6)) return true;
+    }
+    for (const ic of document.querySelectorAll('mat-icon')) {
+      const txt = (ic.textContent || '').trim().toLowerCase();
+      if (txt !== 'stop' && txt !== 'stop_circle') continue;
+      const btn = ic.closest('button');
+      if (btn && !btn.disabled && isVisibleEl(btn, 6, 6)) return true;
+    }
+    const resps = document.querySelectorAll('model-response, [data-test-id="model-response"]');
+    const lastResp = resps[resps.length - 1];
+    if (lastResp) {
+      for (const sp of lastResp.querySelectorAll('mat-progress-spinner, mat-progress-bar, [role="progressbar"], .avatar_spinner_animation')) {
+        if (isVisibleEl(sp, 6, 6)) return true;
+      }
+    }
+    return false;
+  }
+
+  function normLabel(s) {
+    return String(s || '').trim().toLowerCase().replace(/[’']/g, '').replace(/\s+/g, '');
+  }
+
+  const DENY_WORDS = new Set([
+    '拒绝', '拒絕', '不允许', '不允許', '拒绝本次', '拒絕本次', '不同意', '取消',
+    'deny', 'reject', 'decline', 'dontallow', 'cancel'
+  ]);
+  const ALLOW_WORDS = new Set([
+    '允许', '允許', '允许一次', '允許一次', '允许此次操作', '允許此次操作',
+    '允许所有命令', '允許所有命令', '允许本次', '允許本次', '始终允许', '始終允許',
+    '同意', '批准', 'allow', 'allowonce', 'allowthisaction', 'alwaysallow', 'allowallcommands', 'approve'
+  ]);
+  const OUTER_GUARD_WORDS = new Set([
+    '答得好', '答得不好', '复制', '複製', 'goodresponse', 'badresponse', 'copy', 'copyprompt'
+  ]);
+
+  function isConsentBtnActive(node) {
+    if (!node || !(node instanceof HTMLElement)) return false;
+    if (node.disabled || node.getAttribute('aria-disabled') === 'true' || node.hidden) return false;
+    const hj = node.closest('[data-gb-hijacked="1"]');
+    if (hj) {
+      let cur = node;
+      while (cur && cur !== hj) {
+        if (cur.hidden) return false;
+        const st = getComputedStyle(cur);
+        if (st.display === 'none' || st.visibility === 'hidden') return false;
+        cur = cur.parentElement;
+      }
+      return true;
+    }
+    return isVisibleEl(node, 8, 8);
+  }
+
+  function btnLabel(node) {
+    return (node.textContent || node.innerText || node.getAttribute('aria-label') || '').trim();
   }
 
   function detectApprovalWaiting() {
+    for (const card of document.querySelectorAll('remy-confirmation-card-v2, remy-confirmation-card, [data-preview-consent-card]')) {
+      const btns = [...card.querySelectorAll('button, [role="button"]')].filter(isConsentBtnActive);
+      if (btns.length < 2) continue;
+      let hasDeny = false;
+      let hasAllow = false;
+      for (const b of btns) {
+        const k = normLabel(btnLabel(b));
+        if (DENY_WORDS.has(k)) hasDeny = true;
+        if (ALLOW_WORDS.has(k)) hasAllow = true;
+      }
+      if (hasDeny && hasAllow) return true;
+    }
+
     const dialogs = document.querySelectorAll('[role="dialog"], [role="alertdialog"], .cdk-overlay-pane, [data-test-id*="confirm"], [data-test-id*="permission"]');
     for (const d of dialogs) {
-      if (!d.offsetParent) continue;
+      if (!isVisibleEl(d, 20, 20)) continue;
       const txt = (d.innerText || '').trim();
       if (!txt || txt.length > 1500) continue;
       if (/(允许|允許|批准|确认运行|Allow|Always allow|Approve|Confirm)/i.test(txt) && /(工具|命令|连接|MCP|Bridge|App|extension|运行|執行)/i.test(txt)) {
         return true;
       }
     }
-    const aRe = /^(允许|允許|允许一次|允許一次|允许所有命令|允許所有命令|允许本次|同意|批准|Allow|Allow once|Always allow|Allow all commands|Approve)$/i;
-    const dRe = /^(拒绝|拒絕|拒绝本次|拒絕本次|不同意|Deny|Reject|Decline)$/i;
-    for (const b of document.querySelectorAll('button:not([disabled])')) {
-      if (!b.offsetParent || !aRe.test((b.innerText || '').trim())) continue;
-      for (let i = 0, x = b.parentElement; i < 5 && x; i++, x = x.parentElement) {
-        if ((x.innerText || '').length > 1600) break;
-        for (const s of x.querySelectorAll('button:not([disabled])')) {
-          if (s !== b && s.offsetParent && dRe.test((s.innerText || '').trim())) return true;
-        }
+
+    for (const b of document.querySelectorAll('button, [role="button"]')) {
+      if (!DENY_WORDS.has(normLabel(btnLabel(b))) || !isConsentBtnActive(b)) continue;
+      for (let i = 0, x = b.parentElement; i < 7 && x && x !== document.body && x !== document.documentElement; i++, x = x.parentElement) {
+        if (x.tagName === 'MAIN') break;
+        if ((x.textContent || '').length > 2400) break;
+        const btns = [...x.querySelectorAll('button, [role="button"]')].filter(isConsentBtnActive);
+        if (btns.length < 2 || btns.length > 8) continue;
+        if (btns.some((s) => OUTER_GUARD_WORDS.has(normLabel(btnLabel(s))))) continue;
+        if (btns.some((s) => s !== b && ALLOW_WORDS.has(normLabel(btnLabel(s))))) return true;
       }
     }
     return false;
@@ -342,54 +445,57 @@
     }
   }
 
-  let tickCount = 0;
-  async function monitorTick() {
-    if (!isContextValid()) { shutdown(); return; }
-    tickCount++;
+  function evaluateDomState(prefs) {
     const now = Date.now();
-    const { usage, prefs, invalidated } = await loadState();
-    if (invalidated) return;
+    const p = prefs || cachedPrefs || DEFAULT_PREFS;
+    const prevGen = live.generating;
+    const prevWait = live.waiting;
+    const prevStall = live.stalled;
 
     const gen = detectGenerating();
     const wait = detectApprovalWaiting();
 
-    if (gen && !live.generating) {
-      live.genFalseStreak = 0;
-      live.generating = true;
-      live.genStartAt = now;
-      live.firstOutAt = 0;
-      live.stalled = false;
-      live.stallNotified = false;
-      const lastResp = document.querySelectorAll('model-response, message-content');
-      const lastEl = lastResp[lastResp.length - 1];
-      live.lastTextLen = lastEl ? (lastEl.innerText || '').length : 0;
-      live.lastTextChangeAt = now;
-    } else if (gen && live.generating) {
-      live.genFalseStreak = 0;
-      const lastResp = document.querySelectorAll('model-response, message-content');
-      const lastEl = lastResp[lastResp.length - 1];
-      const curLen = lastEl ? (lastEl.innerText || '').length : 0;
-      if (curLen !== live.lastTextLen) {
-        if (!live.firstOutAt && curLen > live.lastTextLen) live.firstOutAt = now;
-        live.lastTextLen = curLen;
-        live.lastTextChangeAt = now;
+    if (gen) {
+      live.genLastTrueAt = now;
+      if (!live.generating) {
+        live.genFalseStreak = 0;
+        live.generating = true;
+        live.genStartAt = now;
+        live.firstOutAt = 0;
         live.stalled = false;
-      } else if (!wait && (now - live.lastTextChangeAt) >= STALL_MS) {
-        live.stalled = true;
-        if (!live.stallNotified && prefs.notifyStall) {
-          live.stallNotified = true;
-          sendNotify('Gemini 猫娘 · 疑似断流卡死', '生成已超过 50 秒无文本增量，可能触发了网络断流。', 2);
-          emit({ type: 'bubble_notice', main: '疑似断流卡死！', sub: '已超过 50s 无输出增量' });
+        live.stallNotified = false;
+        const lastResp = document.querySelectorAll('model-response, message-content');
+        const lastEl = lastResp[lastResp.length - 1];
+        live.lastTextLen = lastEl ? (lastEl.innerText || '').length : 0;
+        live.lastTextChangeAt = now;
+      } else {
+        live.genFalseStreak = 0;
+        const lastResp = document.querySelectorAll('model-response, message-content');
+        const lastEl = lastResp[lastResp.length - 1];
+        const curLen = lastEl ? (lastEl.innerText || '').length : 0;
+        if (curLen !== live.lastTextLen) {
+          if (!live.firstOutAt && curLen > live.lastTextLen) live.firstOutAt = now;
+          live.lastTextLen = curLen;
+          live.lastTextChangeAt = now;
+          live.stalled = false;
+        } else if (!wait && (now - live.lastTextChangeAt) >= STALL_MS) {
+          live.stalled = true;
+          if (!live.stallNotified && p.notifyStall) {
+            live.stallNotified = true;
+            sendNotify('Gemini 猫娘 · 疑似断流卡死', '生成已超过 50 秒无文本增量，可能触发了网络断流。', 2);
+            emit({ type: 'bubble_notice', main: '疑似断流卡死！', sub: '已超过 50s 无输出增量' });
+          }
         }
       }
-    } else if (!gen && live.generating) {
+    } else if (live.generating) {
       if (wait) {
         live.generating = false;
         live.stalled = false;
         live.genFalseStreak = 0;
       } else {
         if (!live.genFalseStreak) live.genEndAt = now;
-        if (++live.genFalseStreak >= 2) {
+        live.genFalseStreak++;
+        if (now - (live.genLastTrueAt || 0) >= 1500) {
           live.generating = false;
           live.stalled = false;
           live.genFalseStreak = 0;
@@ -398,7 +504,7 @@
           live.lastThinkMs = live.firstOutAt ? (live.firstOutAt - live.genStartAt) : 0;
           live.lastOutMs = live.firstOutAt ? Math.max(0, e - live.firstOutAt) : totalMs;
           emit({ type: 'gen_done', totalMs });
-          if (totalMs >= 20000 && prefs.notifyDone && document.hidden) {
+          if (totalMs >= 20000 && p.notifyDone && document.hidden) {
             sendNotify('Gemini 猫娘 · 回复已生成完毕', '耗时 ' + Math.round(totalMs / 1000) + ' 秒，可以回来看看了。', 1);
           }
           setTimeout(() => { fetchUsage('auto'); }, 2500);
@@ -409,15 +515,29 @@
     if (wait !== live.waiting) {
       live.waiting = wait;
       updateTitleFlash(wait);
+      emit({ type: 'wait_changed', waiting: wait });
       if (wait && !live.waitNotified) {
         live.waitNotified = true;
-        if (prefs.notifyApproval) {
+        if (p.notifyApproval) {
           sendNotify('Gemini 猫娘 · 有待确认/审批操作', 'Gemini 网页正在等你点击允许或拒绝。', 2);
         }
       } else if (!wait) {
         live.waitNotified = false;
       }
     }
+
+    return prevGen !== live.generating || prevWait !== live.waiting || prevStall !== live.stalled;
+  }
+
+  let tickCount = 0;
+  async function monitorTick() {
+    if (!isContextValid()) { shutdown(); return; }
+    tickCount++;
+    const now = Date.now();
+    const { usage, prefs, invalidated } = await loadState();
+    if (invalidated) return;
+
+    evaluateDomState(prefs);
 
     if (usage.snap?.fiveH?.refreshesAt) {
       const ra = usage.snap.fiveH.refreshesAt;
@@ -437,7 +557,26 @@
 
   function start() {
     scanSessionDom();
-    tickTimer = setInterval(() => { monitorTick().catch(() => { if (!isContextValid()) shutdown(); }); }, 1200);
+    tickTimer = setInterval(() => { monitorTick().catch(() => { if (!isContextValid()) shutdown(); }); }, 1000);
+    if (typeof MutationObserver === 'function' && document.body) {
+      domObserver = new MutationObserver(() => {
+        if (!isContextValid()) { shutdown(); return; }
+        if (domObsTimer) return;
+        domObsTimer = setTimeout(() => {
+          domObsTimer = null;
+          if (!isContextValid()) { shutdown(); return; }
+          if (evaluateDomState(cachedPrefs)) {
+            emit({ type: 'tick', live, usage: cachedUsage, prefs: cachedPrefs });
+          }
+        }, 120);
+      });
+      domObserver.observe(document.body, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['aria-label', 'aria-busy', 'class', 'disabled', 'hidden', 'data-gb-hijacked', 'data-turn-status']
+      });
+    }
     setTimeout(() => { if (isContextValid()) fetchUsage('auto').catch(() => {}); }, 2000);
     chrome.runtime.onMessage.addListener((msg) => {
       if (msg && msg.type === 'NEKO_USAGE_SYNC') {
