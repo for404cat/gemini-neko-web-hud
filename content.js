@@ -47,8 +47,43 @@
     '干活累了？那准你再揉一下。',
     '在摸鱼还是在修 bug？我都看着呢。',
     '看在额度还够的份上给你戳一下~',
-    '要看详细参数就右键点我吧！'
+    '要看详细参数就右键点我吧！',
+    '喵呜！戳一下得交一条小鱼干！',
+    '别光顾着撸猫，代码跑通了喵？',
+    '耳朵毛都被你揉乱啦，赔我！',
+    '审批弹窗本喵帮你盯着呢，放心~',
+    '上下文越来越长咯，记得适时开新窗口喵。',
+    '这波 Token 吃得挺香，小心烧太快哦~',
+    '卡思路了吗？伸个懒腰喝口水吧喵！',
+    '鼠标点这么快，微动开关要抗议啦~',
+    '再这么戳下去，本喵要开始呼噜噜了…',
+    '哼，手这么闲，不如去清几条 TODO？',
+    '别慌，有 bug 慢慢抓，本喵陪你守着！',
+    '戳我可以，不许把我拖去遮住输入框喵！',
+    '5h 额度还充裕着呢，放手去折腾吧~',
+    '上轮回复还行不？不行就继续调教它！',
+    '又戳！你是把猫娘当解压捏捏乐了喵？',
+    '贴心提醒：写顺手了记得 git commit 哦~',
+    '盯——你是不是又偷偷切屏摸鱼啦？',
+    '勉为其难给你再撸一下，下不为例喵！'
   ];
+  let patBag = [];
+  let lastPatLine = '';
+  function pickPatLine() {
+    if (!patBag.length) {
+      patBag = PAT_LINES.slice();
+      for (let i = patBag.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [patBag[i], patBag[j]] = [patBag[j], patBag[i]];
+      }
+      if (patBag.length > 1 && patBag[patBag.length - 1] === lastPatLine) {
+        [patBag[0], patBag[patBag.length - 1]] = [patBag[patBag.length - 1], patBag[0]];
+      }
+    }
+    const line = patBag.pop();
+    lastPatLine = line;
+    return line;
+  }
 
   const host = document.createElement('div');
   host.id = 'gemini-neko-web-hud-root';
@@ -147,27 +182,41 @@
             <option value="heterochromia">💗💛 粉金异瞳</option>
           </select>
         </div>
-        <div class="neko-set-row"><span>互动音效</span><input type="checkbox" id="set-sound"></div>
+        <div class="neko-set-row"><span>互动音效 (戳一戳)</span><input type="checkbox" id="set-sound"></div>
         <div class="neko-set-row">
-          <span>音效包</span>
+          <span>互动音效包</span>
           <select id="set-sound-set" class="neko-select">
             <option value="boing">🔔 弹跳 (Boing)</option>
             <option value="nya">🐱 猫叫 (Nya)</option>
             <option value="duck">🐥 小鸭 (Duck)</option>
           </select>
         </div>
+        <div class="neko-set-row"><span>互动音量 (<span id="set-vol-v">65</span>%)</span><input type="range" id="set-vol" min="0" max="100" step="5"></div>
+        <div class="neko-set-sep"></div>
+        <div class="neko-set-row">
+          <span>提醒方式</span>
+          <select id="set-notify-mode" class="neko-select">
+            <option value="both">🔔 声音 + 桌面通知</option>
+            <option value="desktop">🖥️ 仅桌面通知</option>
+            <option value="sound">🔊 仅声音</option>
+            <option value="bubble">💬 仅挂件气泡</option>
+          </select>
+        </div>
+        <div class="neko-set-row"><span>提醒音量 (<span id="set-avol-v">80</span>%)</span><input type="range" id="set-avol" min="0" max="100" step="5"></div>
+        <div class="neko-set-row"><span>审批 / Bridge 权限提醒</span><input type="checkbox" id="set-na"></div>
+        <div class="neko-set-row"><span>断流卡死 (>50s) 提醒</span><input type="checkbox" id="set-ns"></div>
+        <div class="neko-set-row"><span>长生成 (>20s) 完成提醒</span><input type="checkbox" id="set-nd"></div>
+        <div class="neko-set-row"><span>5h 窗口满血重置提醒</span><input type="checkbox" id="set-nr"></div>
+        <div class="neko-set-sep"></div>
         <div class="neko-set-row"><span>气泡自动隐藏 (<span id="set-bh-v">8</span>s，0=常驻)</span><input type="range" id="set-bh" min="0" max="20" step="1"></div>
         <div class="neko-set-row"><span>拖拽自动贴边吸附</span><input type="checkbox" id="set-snap"></div>
         <div class="neko-set-row"><span>生成完毕弹出消耗气泡</span><input type="checkbox" id="set-turn"></div>
         <div class="neko-set-row"><span>挂件大小 (<span id="set-sz-v">112</span>px)</span><input type="range" id="set-size" min="72" max="160" step="4"></div>
         <div class="neko-set-row"><span>透明度 (<span id="set-op-v">100</span>%)</span><input type="range" id="set-op" min="40" max="100" step="5"></div>
-        <div class="neko-set-row"><span>审批拦截桌面通知</span><input type="checkbox" id="set-na"></div>
-        <div class="neko-set-row"><span>长生成(>20s)完成通知</span><input type="checkbox" id="set-nd"></div>
-        <div class="neko-set-row"><span>断流卡死(>50s)提醒</span><input type="checkbox" id="set-ns"></div>
-        <div class="neko-set-row"><span>5h 窗口满血重置通知</span><input type="checkbox" id="set-nr"></div>
         <div class="neko-set-row" style="gap:6px;margin-top:8px">
+          <button class="neko-btn" id="btn-test-notify" style="flex:1">测试提醒</button>
           <button class="neko-btn" id="btn-reset-pos" style="flex:1">归位右下角</button>
-          <button class="neko-btn" id="btn-clear-brk" style="flex:1">解除风控熔断</button>
+          <button class="neko-btn" id="btn-clear-brk" style="flex:1">解除熔断</button>
         </div>
         <div class="neko-credit">
           基于 MIT 开源项目 <a href="https://github.com/yunjuanyunshu114-byte/antigravity-observer" target="_blank" rel="noopener">antigravity-observer</a> 移植至 Gemini Web · <a href="https://github.com/for404cat/gemini-neko-web-hud" target="_blank" rel="noopener">GitHub</a>
@@ -196,12 +245,31 @@
   let lastPokeAt = 0;
   let pokeCombo = 0;
 
-  function playSound(name) {
-    if (state.prefs && state.prefs.soundEnabled === false) return;
+  function getNotifyMode() {
+    const m = state.prefs?.notifyMode;
+    return ['both', 'desktop', 'sound', 'bubble'].includes(m) ? m : 'both';
+  }
+
+  function wantsAlertSound() {
+    const m = getNotifyMode();
+    const v = typeof state.prefs?.alertVolume === 'number' ? state.prefs.alertVolume : 0.8;
+    return (m === 'both' || m === 'sound') && v > 0;
+  }
+
+  function playSound(name, kind = 'fx') {
+    let vol = 0.65;
+    if (kind === 'alert') {
+      vol = typeof state.prefs?.alertVolume === 'number' ? state.prefs.alertVolume : 0.8;
+    } else {
+      if (state.prefs && state.prefs.soundEnabled === false) return;
+      vol = typeof state.prefs?.soundVolume === 'number' ? state.prefs.soundVolume : 0.65;
+    }
+    vol = Math.max(0, Math.min(1, vol));
+    if (vol <= 0) return;
     try {
       const url = chrome.runtime.getURL(`sounds/${name}.wav`);
       const a = new Audio(url);
-      a.volume = 0.65;
+      a.volume = vol;
       a.play().catch(() => {});
     } catch (_) {}
   }
@@ -618,6 +686,13 @@
     $('set-skin').value = SKINS[p.skin] ? p.skin : 'classic';
     $('set-sound').checked = p.soundEnabled !== false;
     $('set-sound-set').value = ['boing', 'nya', 'duck'].includes(p.soundSet) ? p.soundSet : 'boing';
+    const sv = Math.round((typeof p.soundVolume === 'number' ? p.soundVolume : 0.65) * 100);
+    $('set-vol').value = sv;
+    $('set-vol-v').textContent = sv;
+    $('set-notify-mode').value = ['both', 'desktop', 'sound', 'bubble'].includes(p.notifyMode) ? p.notifyMode : 'both';
+    const av = Math.round((typeof p.alertVolume === 'number' ? p.alertVolume : 0.8) * 100);
+    $('set-avol').value = av;
+    $('set-avol-v').textContent = av;
     $('set-bh').value = p.bubbleAutoHideSec;
     $('set-bh-v').textContent = p.bubbleAutoHideSec;
     $('set-snap').checked = p.edgeSnap;
@@ -709,7 +784,7 @@
     spawnParticles(e.clientX, e.clientY, isCombo);
 
     if (bubbleVisible && bubbleStage === 1) {
-      const line = PAT_LINES[state.prefs.patCount % PAT_LINES.length];
+      const line = pickPatLine();
       const k = (M.live.estTokens / 1000).toFixed(1);
       showTextBubble(line, `已被戳 ${state.prefs.patCount} 次 · 约 ${k}K / ${M.live.turns}轮`);
       bubbleStage = 2;
@@ -795,6 +870,21 @@
     });
   };
   bindPref('set-sound', 'soundEnabled', (el) => el.checked);
+  bindPref('set-vol', 'soundVolume', (el) => Number(el.value) / 100);
+  bindPref('set-avol', 'alertVolume', (el) => Number(el.value) / 100);
+  $('set-vol').addEventListener('change', () => {
+    const ss = ['boing', 'nya', 'duck'].includes(state.prefs?.soundSet) ? state.prefs.soundSet : 'boing';
+    playSound(`${ss}_release`, 'fx');
+  });
+  $('set-avol').addEventListener('change', () => {
+    playSound('review_alert', 'alert');
+  });
+  $('set-notify-mode').addEventListener('change', async (e) => {
+    const v = ['both', 'desktop', 'sound', 'bubble'].includes(e.target.value) ? e.target.value : 'both';
+    state.prefs.notifyMode = v;
+    await M.savePrefs(state.prefs);
+    syncSettingsUi();
+  });
   bindPref('set-bh', 'bubbleAutoHideSec', (el) => Number(el.value));
   bindPref('set-snap', 'edgeSnap', (el) => el.checked);
   bindPref('set-turn', 'turnCostBubble', (el) => el.checked);
@@ -805,6 +895,26 @@
   bindPref('set-ns', 'notifyStall', (el) => el.checked);
   bindPref('set-nr', 'notifyReset', (el) => el.checked);
 
+  $('btn-test-notify').addEventListener('click', async () => {
+    const mode = getNotifyMode();
+    const withSound = (mode === 'both' || mode === 'sound') && (state.prefs?.alertVolume ?? 0.8) > 0;
+    if (withSound) playSound('review_alert', 'alert');
+    const res = await M.sendNotify('Gemini 猫娘 · 提醒测试', '看到这条系统弹窗说明 Windows 桌面通知正常！', {
+      priority: 2,
+      requireInteraction: false,
+      silent: withSound
+    });
+    if (res && res.permissionLevel === 'denied') {
+      showTextBubble('Chrome 通知权限被拒', '请在浏览器/Win 通知设置中开启');
+    } else if (res && res.ok) {
+      const tip = (mode === 'sound' || mode === 'bubble')
+        ? '已试发桌面通知 · 当前模式不含桌面'
+        : '若未弹窗请查 Win 通知与专注助手';
+      showTextBubble('已发送测试提醒', tip);
+    } else {
+      showTextBubble('桌面通知发送失败', res?.error || '请重载扩展后重试');
+    }
+  });
   $('btn-reset-pos').addEventListener('click', async () => {
     state.prefs.anchor = { hAnchor: 'right', hDist: 0, vAnchor: 'bottom', vDist: 0 };
     curPos = anchorToXY(state.prefs.anchor, state.prefs.size);
@@ -824,10 +934,28 @@
     if (ev.usage) state.usage = ev.usage;
     if (ev.prefs) state.prefs = ev.prefs;
     if (ev.type === 'wait_changed' && ev.waiting) {
-      playSound('review_alert');
+      if (state.prefs?.notifyApproval !== false) {
+        if (wantsAlertSound()) playSound('review_alert', 'alert');
+        if (!panelOpen) {
+          const isBridge = ev.source === 'bridge';
+          showTextBubble(
+            isBridge ? 'Bridge 待本机审批' : '等待审批确认',
+            isBridge ? '请在下方审批浮层点击批准或拒绝' : '检测到工具 / Bridge 权限请求'
+          );
+        }
+      }
+    }
+    if (ev.type === 'stall_detected') {
+      if (state.prefs?.notifyStall !== false && wantsAlertSound()) {
+        playSound('stall_alert', 'alert');
+      }
+      if (!panelOpen) showTextBubble(ev.main, ev.sub || '');
     }
     if (ev.type === 'gen_done') {
       flashFrame('grin', 2600);
+      if (ev.totalMs >= 20000 && state.prefs?.notifyDone !== false && wantsAlertSound()) {
+        playSound('combo_chime', 'alert');
+      }
       if (state.prefs?.turnCostBubble && !panelOpen) {
         const sec = (ev.totalMs / 1000).toFixed(1);
         const k = (M.live.estTokens / 1000).toFixed(1);
@@ -842,6 +970,9 @@
     }
     if (ev.type === 'window_reset') {
       flashFrame('grin', 3000);
+      if (state.prefs?.notifyReset !== false && wantsAlertSound()) {
+        playSound('combo_chime', 'alert');
+      }
       if (!panelOpen) showTextBubble('5h 额度已满血重置！', '继续开启下一轮吧~');
     }
     if (ev.type === 'bubble_notice' && !panelOpen) {

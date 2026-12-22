@@ -13,6 +13,9 @@
     edgeSnap: true,
     turnCostBubble: true,
     soundEnabled: true,
+    soundVolume: 0.65,
+    alertVolume: 0.8,
+    notifyMode: 'both',
     soundSet: 'boing',
     notifyApproval: true,
     notifyDone: true,
@@ -47,6 +50,12 @@
   let tickTimer = null;
   let domObserver = null;
   let domObsTimer = null;
+  let bridgeResizeObserver = null;
+  const observedBridgeHosts = new WeakSet();
+  let bridgePointerHandler = null;
+  let lastBridgeBarInteractAt = 0;
+  let bridgeOverlayWasActive = false;
+  let bridgeOverlayManualSuppress = false;
   let cachedPrefs = Object.assign({}, DEFAULT_PREFS, { anchor: Object.assign({}, DEFAULT_PREFS.anchor) });
   let cachedUsage = Object.assign({}, DEFAULT_USAGE);
 
@@ -58,6 +67,8 @@
     if (tickTimer) { clearInterval(tickTimer); tickTimer = null; }
     if (domObserver) { try { domObserver.disconnect(); } catch (_) {} domObserver = null; }
     if (domObsTimer) { clearTimeout(domObsTimer); domObsTimer = null; }
+    if (bridgeResizeObserver) { try { bridgeResizeObserver.disconnect(); } catch (_) {} bridgeResizeObserver = null; }
+    if (bridgePointerHandler) { try { window.removeEventListener('pointerdown', bridgePointerHandler, true); } catch (_) {} bridgePointerHandler = null; }
     if (titleFlashTimer) { clearInterval(titleFlashTimer); titleFlashTimer = null; }
     if (!live.invalidated) { live.invalidated = true; emit({ type: 'invalidated', live }); }
   }
@@ -65,6 +76,7 @@
   const live = {
     generating: false,
     waiting: false,
+    waitSource: null,
     stalled: false,
     genStartAt: 0,
     genLastTrueAt: 0,
@@ -119,10 +131,42 @@
     try { await chrome.storage.local.set({ [STORAGE_PREFS]: prefs }); } catch (_) { shutdown(); }
   }
 
-  function sendNotify(title, message, priority = 1) {
-    try {
-      chrome.runtime.sendMessage({ type: 'NEKO_NOTIFY', title, message, priority }).catch(() => {});
-    } catch (_) {}
+  function getNotifyMode(p) {
+    const m = p && p.notifyMode;
+    return ['both', 'desktop', 'sound', 'bubble'].includes(m) ? m : 'both';
+  }
+
+  function wantsDesktop(p) {
+    const m = getNotifyMode(p);
+    return m === 'both' || m === 'desktop';
+  }
+
+  function wantsAlertSound(p) {
+    const m = getNotifyMode(p);
+    const v = typeof p?.alertVolume === 'number' ? p.alertVolume : 0.8;
+    return (m === 'both' || m === 'sound') && v > 0;
+  }
+
+  function sendNotify(title, message, opts = 1) {
+    const o = typeof opts === 'number' ? { priority: opts } : (opts || {});
+    return new Promise((resolve) => {
+      try {
+        chrome.runtime.sendMessage({
+          type: 'NEKO_NOTIFY',
+          title,
+          message,
+          priority: typeof o.priority === 'number' ? o.priority : 1,
+          requireInteraction: Boolean(o.requireInteraction),
+          silent: Boolean(o.silent)
+        }, (res) => {
+          const err = chrome.runtime.lastError;
+          if (err) resolve({ ok: false, error: err.message || String(err) });
+          else resolve(res || { ok: false, error: 'no response' });
+        });
+      } catch (e) {
+        resolve({ ok: false, error: String(e?.message || e) });
+      }
+    });
   }
 
   function getCooldownRemaining(usage, mode = 'manual') {
@@ -252,17 +296,13 @@
     }
   }
 
-  function isVisibleEl(node, minW = 6, minH = 6) {
-    if (!node || !(node instanceof HTMLElement)) return false;
-    if (node.hidden) return false;
-    if (node.closest('[data-gb-hijacked]') || node.closest('[id*="gemini-bridge"]')) return false;
-    try {
-      const st = getComputedStyle(node);
-      if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') <= 0) return false;
-    } catch (_) {
-      return false;
-    }
-    const r = node.getBoundingClientRect();
+  function isVisibleEl(el, minW = 8, minH = 8) {
+    if (!el || !(el instanceof HTMLElement)) return false;
+    if (el.hidden) return false;
+    const st = getComputedStyle(el);
+    if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity) <= 0.01) return false;
+    if (!el.offsetParent && st.position !== 'fixed' && st.position !== 'sticky') return false;
+    const r = el.getBoundingClientRect();
     return r.width >= minW && r.height >= minH;
   }
 
@@ -310,22 +350,92 @@
   }
 
   const DENY_WORDS = new Set([
-    '拒绝', '拒絕', '不允许', '不允許', '拒绝本次', '拒絕本次', '不同意', '取消',
-    'deny', 'reject', 'decline', 'dontallow', 'cancel'
+    '拒绝', '拒絕', '不允许', '不允許', '不要允许', '不要允許',
+    '拒绝本次', '拒絕本次', '拒绝此次操作', '拒絕此次操作', '本次拒绝', '本次拒絕',
+    '不同意', '取消', '取消本次', '稍后决定', '稍後決定',
+    'deny', 'reject', 'decline', 'dontallow', 'cancel', 'rejectonce', 'denyonce'
   ]);
   const ALLOW_WORDS = new Set([
     '允许', '允許', '允许一次', '允許一次', '允许此次操作', '允許此次操作',
-    '允许所有命令', '允許所有命令', '允许本次', '允許本次', '始终允许', '始終允許',
-    '同意', '批准', 'allow', 'allowonce', 'allowthisaction', 'alwaysallow', 'allowallcommands', 'approve'
+    '允许所有命令', '允許所有命令', '允许本次', '允許本次', '本次允许', '本次允許',
+    '始终允许', '始終允許', '一律允许', '一律允許',
+    '为本次会话放行', '為本次會話放行', '本次会话放行', '本次會話放行',
+    '始终放行', '始終放行', '放行', '允许运行', '允許運行', '确认运行', '確認運行',
+    '同意', '批准', '批准一次', '批准本次', '始终批准', '始終批准',
+    'allow', 'allowonce', 'allowthisaction', 'alwaysallow',
+    'allowallcommands', 'allowforthissession', 'allowsession', 'approve', 'approveonce', 'alwaysapprove'
   ]);
   const OUTER_GUARD_WORDS = new Set([
     '答得好', '答得不好', '复制', '複製', 'goodresponse', 'badresponse', 'copy', 'copyprompt'
   ]);
+  const OWN_HUD_IDS = new Set(['gemini-neko-web-hud-root', 'xi-gemini-hud-host', 'neko-gemini-hud-host', 'xi-hud-host', 'neko-hud-host']);
+
+  function isOwnHudNode(el) {
+    if (!el || !(el instanceof Element)) return false;
+    if (OWN_HUD_IDS.has(el.id)) return true;
+    let cur = el;
+    while (cur) {
+      if (cur instanceof Element && OWN_HUD_IDS.has(cur.id)) return true;
+      if (cur.parentElement) cur = cur.parentElement;
+      else if (cur.getRootNode && cur.getRootNode() instanceof ShadowRoot) cur = cur.getRootNode().host;
+      else break;
+    }
+    return false;
+  }
+
+  function isInsideChatMain(el) {
+    let cur = el;
+    while (cur) {
+      if (cur instanceof Element) {
+        const tag = cur.tagName;
+        if (tag === 'MAIN' || tag === 'USER-QUERY' || tag === 'MODEL-RESPONSE' || tag === 'MESSAGE-CONTENT' || tag === 'RICH-TEXTAREA') {
+          return true;
+        }
+      }
+      if (cur.parentElement) cur = cur.parentElement;
+      else if (cur.getRootNode && cur.getRootNode() instanceof ShadowRoot) cur = cur.getRootNode().host;
+      else break;
+    }
+    return false;
+  }
+
+  function collectSearchRoots() {
+    const roots = [document];
+    const seen = new Set([document]);
+    const walk = (root, depth) => {
+      if (depth > 4) return;
+      let all;
+      try { all = root.querySelectorAll('*'); } catch (_) { return; }
+      for (const el of all) {
+        if (el.id && OWN_HUD_IDS.has(el.id)) continue;
+        if (el.shadowRoot && !seen.has(el.shadowRoot)) {
+          seen.add(el.shadowRoot);
+          roots.push(el.shadowRoot);
+          walk(el.shadowRoot, depth + 1);
+        }
+      }
+    };
+    walk(document, 0);
+    return roots;
+  }
+
+  function queryAllDeep(roots, selector) {
+    const out = [];
+    for (const r of roots) {
+      try {
+        for (const el of r.querySelectorAll(selector)) {
+          if (!isOwnHudNode(el)) out.push(el);
+        }
+      } catch (_) {}
+    }
+    return out;
+  }
 
   function isConsentBtnActive(node) {
     if (!node || !(node instanceof HTMLElement)) return false;
+    if (isOwnHudNode(node)) return false;
     if (node.disabled || node.getAttribute('aria-disabled') === 'true' || node.hidden) return false;
-    const hj = node.closest('[data-gb-hijacked="1"]');
+    const hj = node.closest ? node.closest('[data-gb-hijacked="1"]') : null;
     if (hj) {
       let cur = node;
       while (cur && cur !== hj) {
@@ -343,8 +453,122 @@
     return (node.textContent || node.innerText || node.getAttribute('aria-label') || '').trim();
   }
 
-  function detectApprovalWaiting() {
-    for (const card of document.querySelectorAll('remy-confirmation-card-v2, remy-confirmation-card, [data-preview-consent-card]')) {
+  function isBridgeApprovalText(txt) {
+    if (!txt || txt.length > 1800) return false;
+    if (/(需要本机审批|需要本機審批|待本机审批|待本機審批|本机审批的命令|本機審批的命令|\d+\s*个待审批|\d+\s*個待審批|待审批命令|待審批命令|待审批请求|待審批請求)/i.test(txt)) {
+      return true;
+    }
+    if (/(允许|允許|批准|放行|确认运行|確認運行|Allow|Always allow|Approve|Confirm)/i.test(txt) &&
+        /(工具|命令|连接|MCP|Bridge|App|extension|运行|執行|本机|本機|审批|審批|会话|會話)/i.test(txt)) {
+      return true;
+    }
+    return false;
+  }
+
+  function getTopLevelHostDivs() {
+    const list = [];
+    if (document.documentElement) {
+      for (const el of document.documentElement.children) {
+        if (el.tagName === 'DIV') list.push(el);
+      }
+    }
+    if (document.body) {
+      for (const el of document.body.children) {
+        if (el.tagName === 'DIV') list.push(el);
+      }
+    }
+    return list;
+  }
+
+  function isClosedShadowHostDiv(el) {
+    if (!el || el.tagName !== 'DIV') return false;
+    if (el.id || el.className) return false;
+    if (el.childNodes.length > 0 || el.shadowRoot) return false;
+    if (isOwnHudNode(el)) return false;
+    const st = getComputedStyle(el);
+    if (st.position !== 'fixed') return false;
+    if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity) <= 0.01) return false;
+    return true;
+  }
+
+  function findBridgeClosedHosts() {
+    let barHost = null;
+    let barRect = null;
+    let barZ = 0;
+    const overlayHosts = [];
+    const vh = window.innerHeight;
+
+    for (const el of getTopLevelHostDivs()) {
+      if (!isClosedShadowHostDiv(el)) continue;
+      const st = getComputedStyle(el);
+      const z = parseInt(st.zIndex, 10) || 0;
+      if (z < 900) continue;
+      const r = el.getBoundingClientRect();
+
+      if (st.pointerEvents === 'none') {
+        overlayHosts.push({ el, rect: r, z });
+      } else if (r.width >= 80 && r.height >= 24 && r.height <= 76 && r.bottom >= vh - 220 && r.top >= vh * 0.45) {
+        if (!barHost || Math.abs(z - 992) < Math.abs(barZ - 992)) {
+          barHost = el;
+          barRect = r;
+          barZ = z;
+        }
+      }
+    }
+
+    syncBridgeHostObservers(barHost, overlayHosts);
+    return { barHost, barRect, barZ, overlayHosts };
+  }
+
+  function syncBridgeHostObservers(barHost, overlayHosts) {
+    if (!bridgeResizeObserver) return;
+    if (barHost && !observedBridgeHosts.has(barHost)) {
+      observedBridgeHosts.add(barHost);
+      try { bridgeResizeObserver.observe(barHost); } catch (_) {}
+    }
+    for (const item of overlayHosts) {
+      if (item.el && !observedBridgeHosts.has(item.el)) {
+        observedBridgeHosts.add(item.el);
+        try { bridgeResizeObserver.observe(item.el); } catch (_) {}
+      }
+    }
+  }
+
+  function detectBridgeClosedApproval() {
+    const { barHost, barZ, overlayHosts } = findBridgeClosedHosts();
+    const vh = window.innerHeight;
+    let active = false;
+
+    if (barHost || live.bridgeMounted || document.querySelector('[class*="gb-inline-"]')) {
+      for (const item of overlayHosts) {
+        const r = item.rect;
+        if (barHost && item.z < barZ) continue;
+        if (r.width >= 220 && r.height >= 84 && r.height <= vh * 0.85 && r.bottom >= 90 && r.bottom <= vh - 16 && r.top >= 8) {
+          active = true;
+          break;
+        }
+      }
+    }
+
+    if (active) {
+      if (!bridgeOverlayWasActive) {
+        bridgeOverlayWasActive = true;
+        bridgeOverlayManualSuppress = (Date.now() - lastBridgeBarInteractAt) < 1200;
+      }
+      return !bridgeOverlayManualSuppress;
+    }
+
+    bridgeOverlayWasActive = false;
+    bridgeOverlayManualSuppress = false;
+    return false;
+  }
+
+  function detectApprovalSource() {
+    if (detectBridgeClosedApproval()) return 'bridge';
+
+    const roots = collectSearchRoots();
+
+    for (const card of queryAllDeep(roots, 'remy-confirmation-card-v2, remy-confirmation-card, [data-preview-consent-card]')) {
       const btns = [...card.querySelectorAll('button, [role="button"]')].filter(isConsentBtnActive);
       if (btns.length < 2) continue;
       let hasDeny = false;
@@ -354,20 +578,44 @@
         if (DENY_WORDS.has(k)) hasDeny = true;
         if (ALLOW_WORDS.has(k)) hasAllow = true;
       }
-      if (hasDeny && hasAllow) return true;
+      if (hasDeny && hasAllow) return 'native';
     }
 
-    const dialogs = document.querySelectorAll('[role="dialog"], [role="alertdialog"], .cdk-overlay-pane, [data-test-id*="confirm"], [data-test-id*="permission"]');
+    const dialogs = queryAllDeep(roots, '[role="dialog"], [role="alertdialog"], .cdk-overlay-pane, [data-test-id*="confirm"], [data-test-id*="permission"], [id*="bridge" i], [class*="bridge" i], [id*="approval" i], [class*="approval" i]');
     for (const d of dialogs) {
+      if (isInsideChatMain(d) && !d.matches('[role="dialog"], [role="alertdialog"], .cdk-overlay-pane')) continue;
       if (!isVisibleEl(d, 20, 20)) continue;
-      const txt = (d.innerText || '').trim();
-      if (!txt || txt.length > 1500) continue;
-      if (/(允许|允許|批准|确认运行|Allow|Always allow|Approve|Confirm)/i.test(txt) && /(工具|命令|连接|MCP|Bridge|App|extension|运行|執行)/i.test(txt)) {
-        return true;
+      const txt = (d.innerText || d.textContent || '').trim();
+      if (isBridgeApprovalText(txt)) return 'bridge';
+    }
+
+    // Check top-level floating/fixed Bridge overlays & collapsed pending bars outside <main>
+    const topCandidates = [];
+    if (document.body) topCandidates.push(...document.body.children);
+    if (document.documentElement) {
+      for (const el of document.documentElement.children) {
+        if (el.tagName !== 'HEAD' && el.tagName !== 'BODY') topCandidates.push(el);
+      }
+    }
+    for (const el of topCandidates) {
+      if (!(el instanceof HTMLElement) || isOwnHudNode(el) || isInsideChatMain(el)) continue;
+      if (!isVisibleEl(el, 24, 18)) continue;
+      const st = getComputedStyle(el);
+      if (st.position !== 'fixed' && st.position !== 'sticky' && st.position !== 'absolute') continue;
+      const txt = (el.innerText || el.textContent || '').trim();
+      if (isBridgeApprovalText(txt)) return 'bridge';
+    }
+    for (const root of roots) {
+      if (root instanceof ShadowRoot && root.host && !isOwnHudNode(root.host) && !isInsideChatMain(root.host)) {
+        for (const el of root.children) {
+          if (!(el instanceof HTMLElement) || !isVisibleEl(el, 24, 18)) continue;
+          const txt = (el.innerText || el.textContent || '').trim();
+          if (isBridgeApprovalText(txt)) return 'bridge';
+        }
       }
     }
 
-    for (const b of document.querySelectorAll('button, [role="button"]')) {
+    for (const b of queryAllDeep(roots, 'button, [role="button"]')) {
       if (!DENY_WORDS.has(normLabel(btnLabel(b))) || !isConsentBtnActive(b)) continue;
       for (let i = 0, x = b.parentElement; i < 7 && x && x !== document.body && x !== document.documentElement; i++, x = x.parentElement) {
         if (x.tagName === 'MAIN') break;
@@ -375,10 +623,14 @@
         const btns = [...x.querySelectorAll('button, [role="button"]')].filter(isConsentBtnActive);
         if (btns.length < 2 || btns.length > 8) continue;
         if (btns.some((s) => OUTER_GUARD_WORDS.has(normLabel(btnLabel(s))))) continue;
-        if (btns.some((s) => s !== b && ALLOW_WORDS.has(normLabel(btnLabel(s))))) return true;
+        if (btns.some((s) => s !== b && ALLOW_WORDS.has(normLabel(btnLabel(s))))) return 'native';
       }
     }
-    return false;
+    return null;
+  }
+
+  function detectApprovalWaiting() {
+    return Boolean(detectApprovalSource());
   }
 
   function scanSessionDom() {
@@ -423,10 +675,12 @@
       }
     }
 
+    const bridgeHosts = findBridgeClosedHosts();
     const inputText = (document.querySelector('rich-textarea, [contenteditable="true"]')?.innerText || '');
     const fullMain = document.querySelector('main')?.innerText || '';
     const mainSample = fullMain.length > 16000 ? (fullMain.slice(0, 4000) + '\n' + fullMain.slice(-12000)) : fullMain;
-    live.bridgeMounted = /Gemini\s*Bridge|@Gemini\s*Bridge|GB-[A-Z0-9]{4}/i.test(inputText) ||
+    live.bridgeMounted = Boolean(bridgeHosts.barHost) ||
+      /Gemini\s*Bridge|@Gemini\s*Bridge|GB-[A-Z0-9]{4}/i.test(inputText) ||
       /Gemini\s*Bridge|GB-[A-Z0-9]{4}/i.test(mainSample);
   }
 
@@ -450,10 +704,12 @@
     const p = prefs || cachedPrefs || DEFAULT_PREFS;
     const prevGen = live.generating;
     const prevWait = live.waiting;
+    const prevWaitSource = live.waitSource;
     const prevStall = live.stalled;
 
     const gen = detectGenerating();
-    const wait = detectApprovalWaiting();
+    const waitSource = detectApprovalSource();
+    const wait = Boolean(waitSource);
 
     if (gen) {
       live.genLastTrueAt = now;
@@ -482,8 +738,14 @@
           live.stalled = true;
           if (!live.stallNotified && p.notifyStall) {
             live.stallNotified = true;
-            sendNotify('Gemini 猫娘 · 疑似断流卡死', '生成已超过 50 秒无文本增量，可能触发了网络断流。', 2);
-            emit({ type: 'bubble_notice', main: '疑似断流卡死！', sub: '已超过 50s 无输出增量' });
+            if (wantsDesktop(p)) {
+              sendNotify('Gemini 猫娘 · 疑似断流卡死', '生成已超过 50 秒无文本增量，可能触发了网络断流。', {
+                priority: 2,
+                requireInteraction: true,
+                silent: wantsAlertSound(p)
+              });
+            }
+            emit({ type: 'stall_detected', main: '疑似断流卡死！', sub: '已超过 50s 无输出增量' });
           }
         }
       }
@@ -504,29 +766,44 @@
           live.lastThinkMs = live.firstOutAt ? (live.firstOutAt - live.genStartAt) : 0;
           live.lastOutMs = live.firstOutAt ? Math.max(0, e - live.firstOutAt) : totalMs;
           emit({ type: 'gen_done', totalMs });
-          if (totalMs >= 20000 && p.notifyDone && document.hidden) {
-            sendNotify('Gemini 猫娘 · 回复已生成完毕', '耗时 ' + Math.round(totalMs / 1000) + ' 秒，可以回来看看了。', 1);
+          if (totalMs >= 20000 && p.notifyDone && wantsDesktop(p) && (document.hidden || !document.hasFocus())) {
+            sendNotify('Gemini 猫娘 · 回复已生成完毕', '耗时 ' + Math.round(totalMs / 1000) + ' 秒，可以回来看看了。', {
+              priority: 1,
+              silent: wantsAlertSound(p)
+            });
           }
           setTimeout(() => { fetchUsage('auto'); }, 2500);
         }
       }
     }
 
-    if (wait !== live.waiting) {
+    const waitChanged = wait !== live.waiting;
+    const sourceSwitched = wait && prevWaitSource && waitSource !== prevWaitSource;
+    if (waitChanged || sourceSwitched) {
       live.waiting = wait;
+      live.waitSource = waitSource;
       updateTitleFlash(wait);
-      emit({ type: 'wait_changed', waiting: wait });
-      if (wait && !live.waitNotified) {
+      emit({ type: 'wait_changed', waiting: wait, source: waitSource });
+      if (wait && (!live.waitNotified || sourceSwitched)) {
         live.waitNotified = true;
-        if (p.notifyApproval) {
-          sendNotify('Gemini 猫娘 · 有待确认/审批操作', 'Gemini 网页正在等你点击允许或拒绝。', 2);
+        if (p.notifyApproval && wantsDesktop(p)) {
+          const isBridge = waitSource === 'bridge';
+          sendNotify(
+            isBridge ? 'Gemini 猫娘 · Bridge 待本机审批' : 'Gemini 猫娘 · 有待确认/审批操作',
+            isBridge ? 'Gemini Bridge 审批浮层已弹出，正在等你点击批准或拒绝。' : 'Gemini 或 Gemini Bridge 正在等你点击允许或取消。',
+            {
+              priority: 2,
+              requireInteraction: true,
+              silent: wantsAlertSound(p)
+            }
+          );
         }
       } else if (!wait) {
         live.waitNotified = false;
       }
     }
 
-    return prevGen !== live.generating || prevWait !== live.waiting || prevStall !== live.stalled;
+    return prevGen !== live.generating || prevWait !== live.waiting || prevWaitSource !== live.waitSource || prevStall !== live.stalled;
   }
 
   let tickCount = 0;
@@ -545,8 +822,11 @@
         usage.notifiedResetAt = ra;
         await saveUsage(usage);
         emit({ type: 'window_reset' });
-        if (prefs.notifyReset) {
-          sendNotify('Gemini 猫娘 · 5h 额度已重置满血', '当前 5 小时额度窗口已刷新。', 1);
+        if (prefs.notifyReset && wantsDesktop(prefs)) {
+          sendNotify('Gemini 猫娘 · 5h 额度已重置满血', '当前 5 小时额度窗口已刷新。', {
+            priority: 1,
+            silent: wantsAlertSound(prefs)
+          });
         }
       }
     }
@@ -555,22 +835,43 @@
     emit({ type: 'tick', live, usage, prefs });
   }
 
+  function scheduleDomEval() {
+    if (!isContextValid()) { shutdown(); return; }
+    if (domObsTimer) return;
+    domObsTimer = setTimeout(() => {
+      domObsTimer = null;
+      if (!isContextValid()) { shutdown(); return; }
+      if (evaluateDomState(cachedPrefs)) {
+        emit({ type: 'tick', live, usage: cachedUsage, prefs: cachedPrefs });
+      }
+    }, 100);
+  }
+
   function start() {
+    if (typeof ResizeObserver === 'function') {
+      bridgeResizeObserver = new ResizeObserver(() => {
+        scheduleDomEval();
+      });
+    }
+    bridgePointerHandler = (e) => {
+      try {
+        const { barHost } = findBridgeClosedHosts();
+        if (!barHost) return;
+        const path = e.composedPath ? e.composedPath() : [];
+        if (e.target === barHost || path.includes(barHost)) {
+          lastBridgeBarInteractAt = Date.now();
+        }
+      } catch (_) {}
+    };
+    window.addEventListener('pointerdown', bridgePointerHandler, true);
+
     scanSessionDom();
     tickTimer = setInterval(() => { monitorTick().catch(() => { if (!isContextValid()) shutdown(); }); }, 1000);
     if (typeof MutationObserver === 'function' && document.body) {
       domObserver = new MutationObserver(() => {
-        if (!isContextValid()) { shutdown(); return; }
-        if (domObsTimer) return;
-        domObsTimer = setTimeout(() => {
-          domObsTimer = null;
-          if (!isContextValid()) { shutdown(); return; }
-          if (evaluateDomState(cachedPrefs)) {
-            emit({ type: 'tick', live, usage: cachedUsage, prefs: cachedPrefs });
-          }
-        }, 120);
+        scheduleDomEval();
       });
-      domObserver.observe(document.body, {
+      domObserver.observe(document.documentElement || document.body, {
         childList: true,
         subtree: true,
         attributes: true,
@@ -587,6 +888,7 @@
 
   window.NekoHudMonitor = {
     loadState,
+    sendNotify,
     saveUsage,
     savePrefs,
     fetchUsage,

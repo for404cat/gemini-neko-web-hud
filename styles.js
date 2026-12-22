@@ -301,11 +301,13 @@ window.NEKO_HUD_CSS = `
   border-top: 1px solid rgba(255, 255, 255, .1);
   display: none;
   font-size: 11.5px;
-  max-height: 220px;
+  max-height: 268px;
   overflow-y: auto;
 }
 .neko-drawer.open { display: block; }
 .neko-set-row { display: flex; justify-content: space-between; align-items: center; margin-bottom: 7px; color: #cbd5e1; gap: 8px; }
+.neko-set-row input[type="range"] { width: 104px; accent-color: #8b5cf6; cursor: pointer; }
+.neko-set-sep { height: 1px; background: rgba(255, 255, 255, .08); margin: 7px 0; }
 .neko-select {
   background: rgba(255, 255, 255, .08);
   color: #e2e8f0;
